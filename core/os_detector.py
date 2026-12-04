@@ -1,12 +1,15 @@
 """
 OS Detector module for NextBoot.
-Parses Windows BCD store and UEFI firmware NVRAM boot entries to discover all installed operating systems.
+Discovers installed operating systems and boot targets across Windows (BCD / UEFI NVRAM)
+and Linux (efibootmgr / systemd-boot / UEFI sysfs).
 """
 
 import os
 import re
+import json
 import subprocess
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+from core.platform_info import IS_WINDOWS, IS_LINUX, run_system_command
 
 class OSEntry:
     """Represents a detected operating system or boot target."""
@@ -95,8 +98,9 @@ class OSDetector:
 
     def _detect_uefi(self) -> bool:
         """Checks if current system booted in UEFI mode."""
+        if IS_LINUX:
+            return os.path.isdir("/sys/firmware/efi")
         try:
-            # Check environment or bcdedit output
             system_root = os.environ.get("SystemRoot", r"C:\Windows")
             panther_setup = os.path.join(system_root, "Panther", "setupact.log")
             if os.path.exists(panther_setup):
@@ -108,31 +112,32 @@ class OSDetector:
                             return False
         except Exception:
             pass
-        return True # Default assume modern UEFI
+        return True  # Default assume modern UEFI
+
+    def classify_os_family(self, full_text: str) -> Tuple[str, bool]:
+        """Classifies an OS family and whether the target is a hardware/network device."""
+        low = full_text.lower()
+        for hw_pat in self.HARDWARE_PATTERNS:
+            if re.search(hw_pat, low):
+                return "hardware", True
+
+        for family, patterns in self.DISTRO_RULES:
+            for p in patterns:
+                if re.search(p, low):
+                    return family, False
+
+        return "other", False
 
     def run_bcdedit(self, args: List[str]) -> str:
-        """Executes bcdedit with specified arguments and returns decoded output."""
-        cmd = ["bcdedit"] + args
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-            )
-            if proc.returncode != 0:
-                err = proc.stderr.strip() or proc.stdout.strip()
-                self.last_error = f"bcdedit error (code {proc.returncode}): {err}"
-                return ""
-            return proc.stdout
-        except FileNotFoundError:
-            self.last_error = "bcdedit executable not found."
+        """Executes bcdedit on Windows and returns stdout."""
+        if not IS_WINDOWS:
             return ""
-        except Exception as e:
-            self.last_error = str(e)
+        rc, out, err = run_system_command(["bcdedit"] + args)
+        if rc != 0:
+            msg = err.strip() or out.strip()
+            self.last_error = f"bcdedit error (code {rc}): {msg}"
             return ""
+        return out
 
     def parse_raw_bcd_blocks(self, text: str) -> List[Dict[str, Any]]:
         """Parses bcdedit tabular output into structured dictionaries."""
@@ -217,33 +222,19 @@ class OSDetector:
         else:
             entry_type = "unknown"
 
-        # Check if hardware / network device
-        is_hw = False
-        full_text = f"{desc} {path} {header}".lower()
-        for hw_pat in self.HARDWARE_PATTERNS:
-            if re.search(hw_pat, full_text):
-                is_hw = True
-                break
+        # Check if hardware / network device and OS family
+        full_text = f"{desc} {path} {header}"
+        detected_family, is_hw = self.classify_os_family(full_text)
 
         if is_hw and entry_type == "firmware_app":
             entry_type = "hardware"
 
-        # Determine OS Family
-        os_family = "other"
         if entry_type == "hardware":
             os_family = "hardware"
-        elif entry_type == "bootmgr" or entry_type == "firmware_mgr":
+        elif entry_type in ("bootmgr", "firmware_mgr"):
             os_family = "bootmgr"
         else:
-            for family, patterns in self.DISTRO_RULES:
-                matched = False
-                for p in patterns:
-                    if re.search(p, full_text):
-                        os_family = family
-                        matched = True
-                        break
-                if matched:
-                    break
+            os_family = detected_family
 
         # Check flags: current, default, next boot
         is_current = (ident.lower() == "{current}")
@@ -282,19 +273,151 @@ class OSDetector:
             raw_data=entry_dict
         )
 
+    def parse_efibootmgr_output(self, text: str) -> List[OSEntry]:
+        """
+        Parses Linux `efibootmgr -v` output into standardized OSEntry items.
+        """
+        boot_current = None
+        boot_next = None
+        boot_order: List[str] = []
+        entries: List[OSEntry] = []
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            if line.startswith("BootCurrent:"):
+                boot_current = line.split(":", 1)[1].strip().upper()
+            elif line.startswith("BootNext:"):
+                boot_next = line.split(":", 1)[1].strip().upper()
+            elif line.startswith("BootOrder:"):
+                order_part = line.split(":", 1)[1].strip()
+                boot_order = [x.strip().upper() for x in order_part.split(",") if x.strip()]
+            else:
+                m = re.match(r"^Boot([0-9A-Fa-f]{4})(\*?)\s+(.+)$", line)
+                if not m:
+                    continue
+                boot_num = m.group(1).upper()
+                rest = m.group(3).strip()
+
+                # Split description and device path (tab or multiple spaces before PCI/HD/VenHw/FvFile)
+                parts = re.split(r"\t+|\s{2,}(?=(?:HD|PciRoot|VenHw|USB|CDROM|File|Fv|Acpi)\()", rest, maxsplit=1)
+                desc = parts[0].strip()
+                dev_spec = parts[1].strip() if len(parts) > 1 else ""
+
+                # Extract EFI file path if present
+                path_match = re.search(r"/File\(([^)]+)\)", dev_spec, re.IGNORECASE)
+                efi_path = path_match.group(1).replace("\\", "/") if path_match else ""
+                device_str = dev_spec.split("/File(")[0].strip() if dev_spec else ""
+
+                os_family, is_hw = self.classify_os_family(f"{desc} {efi_path} {dev_spec}")
+                entry_type = "hardware" if is_hw else "firmware_app"
+
+                entries.append(OSEntry(
+                    identifier=f"Boot{boot_num}",
+                    name=desc or f"UEFI Entry {boot_num}",
+                    entry_type=entry_type,
+                    path=efi_path,
+                    device=device_str,
+                    os_family=os_family,
+                    is_current=(boot_current == boot_num),
+                    is_default=(bool(boot_order) and boot_order[0] == boot_num),
+                    is_next_boot=(boot_next == boot_num),
+                    raw_data={"boot_num": boot_num, "raw_line": line}
+                ))
+
+        return entries
+
+    def parse_bootctl_json(self, json_text: str) -> List[OSEntry]:
+        """Parses `bootctl list --json=short` entries on systemd-boot Linux setups."""
+        entries: List[OSEntry] = []
+        try:
+            items = json.loads(json_text)
+            if not isinstance(items, list):
+                return entries
+            for item in items:
+                entry_id = item.get("id", "")
+                title = item.get("showTitle") or item.get("title") or entry_id
+                loader = item.get("efi") or item.get("linux") or ""
+                os_family, is_hw = self.classify_os_family(f"{title} {loader} {entry_id}")
+                entries.append(OSEntry(
+                    identifier=f"bootctl:{entry_id}",
+                    name=title,
+                    entry_type="hardware" if is_hw else "osloader",
+                    path=loader,
+                    device=item.get("root") or "",
+                    os_family=os_family,
+                    is_current=bool(item.get("isReported")),
+                    is_default=bool(item.get("isDefault")),
+                    is_next_boot=bool(item.get("isSelected")),
+                    raw_data=item
+                ))
+        except Exception:
+            pass
+        return entries
+
+    def get_raw_firmware_dump(self) -> str:
+        """Returns raw firmware boot table output for diagnostics."""
+        if IS_LINUX:
+            rc, out, err = run_system_command(["efibootmgr", "-v"])
+            if rc == 0 and out.strip():
+                return out
+            rc2, out2, err2 = run_system_command(["bootctl", "list"])
+            if rc2 == 0 and out2.strip():
+                return out2
+            return (err or err2 or "Unable to read efibootmgr / bootctl output.").strip()
+        return (
+            self.run_bcdedit(["/enum", "firmware"]) + "\n" +
+            self.run_bcdedit(["/enum", "osloader"])
+        ).strip()
+
+    def _sort_entries(self, entries: List[OSEntry]) -> List[OSEntry]:
+        """Sorts detected entries: Current OS -> Other OSes -> Hardware devices."""
+        def sort_key(item: OSEntry):
+            if item.is_current:
+                return (0, item.name)
+            if item.entry_type in ("firmware_app", "osloader") and item.os_family != "hardware":
+                return (1, item.name)
+            return (2, item.name)
+
+        entries.sort(key=sort_key)
+        return entries
+
+    def _detect_linux(self, simulate_if_unprivileged: bool = False) -> List[OSEntry]:
+        """Discovers UEFI / systemd-boot entries on Linux."""
+        entries: List[OSEntry] = []
+        rc, out, err = run_system_command(["efibootmgr", "-v"])
+        if rc == 0 and out.strip():
+            entries = self.parse_efibootmgr_output(out)
+        else:
+            self.last_error = err.strip() or "efibootmgr unavailable"
+
+        # Supplement or fallback to systemd-boot if efibootmgr returned nothing
+        if not entries:
+            rc_bc, out_bc, _ = run_system_command(["bootctl", "list", "--json=short"])
+            if rc_bc == 0 and out_bc.strip():
+                entries = self.parse_bootctl_json(out_bc)
+
+        if not entries:
+            if simulate_if_unprivileged:
+                return self.get_demo_entries()
+            return []
+
+        return self._sort_entries(entries)
+
     def detect_all(self, simulate_if_unprivileged: bool = False) -> List[OSEntry]:
         """
-        Discovers all boot entries by querying firmware and osloader stores.
+        Discovers all boot entries for the active OS platform (Windows BCD or Linux UEFI).
         Returns a sorted, categorized list of OSEntries.
         """
         self.last_error = None
+
+        if IS_LINUX:
+            return self._detect_linux(simulate_if_unprivileged=simulate_if_unprivileged)
+
         firmware_text = self.run_bcdedit(["/enum", "firmware"])
         osloader_text = self.run_bcdedit(["/enum", "osloader"])
-
-        # Also get /v text if needed for full GUID resolution
-        verbose_text = ""
-        if firmware_text or osloader_text:
-            verbose_text = self.run_bcdedit(["/enum", "/v"])
 
         raw_blocks = []
         if firmware_text:
@@ -349,19 +472,7 @@ class OSDetector:
                     e.is_current = True
                     break
 
-        # Sort entries:
-        # 1. Current OS first
-        # 2. Other bootable operating systems (Linux, alternative Windows)
-        # 3. Hardware / Network / Utility entries at the end
-        def sort_key(item: OSEntry):
-            if item.is_current:
-                return (0, item.name)
-            if item.entry_type in ("firmware_app", "osloader") and item.os_family != "hardware":
-                return (1, item.name)
-            return (2, item.name)
-
-        entries.sort(key=sort_key)
-        return entries
+        return self._sort_entries(entries)
 
     @staticmethod
     def get_demo_entries() -> List[OSEntry]:

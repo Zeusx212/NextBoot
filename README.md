@@ -1,23 +1,22 @@
-# NextBoot — Multi-OS Boot Manager for Windows 🚀
+# NextBoot — Cross-Platform Multi-OS Boot Manager (Windows & Linux) 🚀
 
-**NextBoot** is a modern, lightweight Windows software designed to detect all operating systems installed on your computer (UEFI NVRAM boot entries and Windows Boot Manager loaders) and allow you to **reboot directly into a second OS with a single click**.
+**NextBoot** is a modern desktop utility for **Windows 11/10** and **Linux** designed to detect all operating systems installed on your computer (Windows BCD, UEFI NVRAM via `efibootmgr`, and `systemd-boot`) and allow you to **reboot directly into another OS with a single click**.
 
 ---
 
 ## ✨ Key Features
 
-- **🔍 Automatic Multi-OS Detection**:
-  - Automatically queries the Windows BCD store and UEFI NVRAM firmware boot entries (`bcdedit /enum firmware` and `bcdedit /enum osloader`).
+- **🔍 Automatic Multi-OS Detection (Windows & Linux)**:
+  - Queries Windows BCD (`bcdedit /enum firmware`, `bcdedit /enum osloader`) on Windows, and UEFI NVRAM (`efibootmgr -v`) / `systemd-boot` (`bootctl`) on Linux.
   - Auto-identifies **Linux distributions** (Ubuntu, Fedora, Arch Linux, Debian, Linux Mint, Pop!_OS, Manjaro, openSUSE, Kali, SteamOS, etc.).
   - Auto-identifies **Windows installations** (Windows 11, Windows 10, Windows Server).
   - Auto-identifies **Bootloaders & Hackintosh** (GRUB, systemd-boot, rEFInd, OpenCore, Clover).
 - **🛡️ Safe & Non-Destructive (One-Time Boot)**:
-  - Uses the official Windows one-time boot sequence mechanism (`bcdedit /set {fwbootmgr} bootsequence` and `bcdedit /bootsequence`).
+  - Uses `bcdedit /set {fwbootmgr} bootsequence` on Windows and `efibootmgr -n` / `bootctl set-oneshot` on Linux.
   - **Your permanent boot order is never ruined**: It boots into the selected OS *once*, and future normal boots safely return to your default system.
-- **🎨 Windows 11 Fluent Dark UI**:
-  - Crisp, High-DPI resolution-independent vector icons for each operating system brand.
-  - Interactive cards displaying status badges: `[Currently Active]`, `[Default Boot]`, and `[Scheduled Next Boot]`.
-  - Detailed file paths (`\EFI\UBUNTU\SHIMX64.EFI`) and BCD identifiers.
+- **🎨 NextBoot 2.0 UI (PySide6 — Obsidian Command Center)**:
+  - Hardware-accelerated Qt 6 interface with left-rail workspace navigation (`Boot Targets`, `Dual-Boot & UEFI`, `BIOS Flash Assistant`, `ESP & Diagnostics`), High-DPI SVG brand icons, animated pill toggles, and drag-and-drop BIOS staging.
+  - Self-contained when bundled — requires **no external WebView, browser runtime, or extra software**.
 - **⏱️ Flexible Restart Modes**:
   - **Restart Now**: Immediate safe reboot straight into target OS.
   - **10-Second Countdown**: Gives you time to wrap up with an emergency "Abort Restart" button.
@@ -39,9 +38,8 @@
   - **Windows Recovery Menu**: 1-click reboot to advanced troubleshooting options (`shutdown /r /o`).
   - **Clear Queued Boot**: Cancel any scheduled one-time boot sequence with one click.
   - **ESP Deep Scan**: Inspects the EFI System Partition to find installed `.efi` bootloaders on disk.
-- **⚡ Zero External Dependencies**:
-  - Built with pure Python standard library (`tkinter`, `ctypes`, `subprocess`, `re`, `json`).
-  - Runs out of the box on Windows without needing `pip install` or compiler tools.
+- **📦 Self-Contained Standalone Builds**:
+  - Powered by **PySide6-Essentials (Qt 6)** — compiles into a standalone portable `NextBoot.exe` (Windows) or `NextBoot` ELF binary (Linux) with zero external GUI runtime dependencies.
 
 ---
 
@@ -114,41 +112,43 @@ python main.py --clear
 ```
 d:\Antigravity\NextBoot\
 ├── core\
-│   ├── os_detector.py              # BCD & UEFI firmware NVRAM boot entry parser
+│   ├── platform_info.py            # Windows & Linux sysfs/DMI/command helpers
+│   ├── os_detector.py              # BCD (Windows) & efibootmgr/bootctl (Linux) parser
 │   ├── boot_manager.py             # One-time boot sequence & restart dispatcher
 │   ├── bios_manager.py             # Motherboard diagnostics & dual-boot tweaks
 │   ├── universal_bios_updater.py   # Multi-vendor firmware analyzer & Flashback staging
-│   ├── esp_scanner.py              # EFI System Partition (ESP) scanner
-│   └── elevation.py                # Windows UAC elevation promoter
+│   ├── esp_scanner.py              # Cross-platform EFI System Partition (ESP) scanner
+│   └── elevation.py                # Windows UAC & Linux Polkit (pkexec) elevation
 ├── ui\
-│   ├── theme.py                    # Windows 11 Fluent dark palette & typography
-│   ├── icons.py                    # Resolution-independent vector brand graphics
-│   ├── os_card.py                  # Interactive OS card component
-│   ├── modal_reboot.py             # Confirmation & countdown modal
-│   ├── modal_bios_settings.py      # UEFI boot order & clock/power settings modal
-│   ├── modal_bios_updater.py       # Universal BIOS update assistant modal
-│   ├── app_window.py               # Main application window & toolbar
-│   └── log_window.py               # Live diagnostics and raw BCD tables
+│   ├── theme.py                    # Obsidian Command Center QSS theme & tokens
+│   ├── icons.py                    # High-DPI SVG vector brand & app icons
+│   ├── widgets.py                  # ToggleSwitch, OSCardWidget, StatusBadge, DropZone
+│   ├── modals.py                   # Reboot confirmation & 10s countdown dialog
+│   ├── pages.py                    # Boot Targets, UEFI Settings, BIOS Flash, Diagnostics
+│   └── app_window.py               # Main Obsidian Command Center sidebar shell
 ├── tests\
-│   ├── test_detector.py            # Parser unit tests
+│   ├── test_detector.py            # BCD parser unit tests
 │   ├── test_bios_manager.py        # BIOS manager unit tests
 │   ├── test_bios_updater.py        # Universal BIOS updater unit tests
+│   ├── test_linux_port.py          # Linux backend & PySide6 UI unit tests
 │   └── test_comprehensive.py       # Full suite unit tests
-├── main.py                 # Application entry point (GUI + CLI)
-├── NextBoot.bat            # Elevated launcher script
-├── NextBoot.vbs            # Silent launcher (no console window)
-├── create_desktop_shortcut.bat # Desktop shortcut generator
-├── build_exe.bat           # PyInstaller compilation script
-└── README.md               # Documentation
+├── main.py                         # Application entry point (PySide6 GUI + CLI)
+├── requirements.txt                # PySide6-Essentials dependency
+├── NextBoot.bat / NextBoot.sh      # Elevated launchers (Windows / Linux)
+├── NextBoot.vbs                    # Silent Windows launcher (no console window)
+├── create_desktop_shortcut.bat     # Desktop shortcut generator
+├── build_exe.bat / build_linux.sh  # Standalone PyInstaller build scripts
+└── README.md                       # Documentation
 ```
 
 ---
 
-## 📦 Building a Standalone `.exe` (Optional)
+## 📦 Building Standalone Executables (Windows & Linux)
 
-If you wish to distribute NextBoot as a standalone portable Windows application without requiring Python:
-1. Double-click `build_exe.bat`.
-2. It will build a single-file portable executable `NextBoot.exe` right in the project folder with embedded Administrator UAC permissions. You can then copy and run `NextBoot.exe` anywhere without needing Python.
+NextBoot bundles Qt 6 inside a single standalone executable so end-users do **not** need Python or any external runtime installed:
+
+* **Windows**: Double-click `build_exe.bat` to produce `NextBoot.exe` (with embedded Administrator UAC manifest).
+* **Linux**: Run `./build_linux.sh` to produce a standalone `NextBoot` binary. Launch with `./NextBoot` or `pkexec ./NextBoot`.
 
 ---
 

@@ -49,8 +49,17 @@ echo [1/3] Using Python: "!PYTHON_EXE!"
 if errorlevel 1 goto :python_error
 echo.
 
-:: 4. Check / Install PyInstaller
-echo [2/3] Checking PyInstaller...
+:: 4. Check / Install PySide6-Essentials & PyInstaller
+echo [2/3] Checking PySide6-Essentials and PyInstaller...
+"!PYTHON_EXE!" -c "import PySide6.QtWidgets, PySide6.QtSvg" >nul 2>&1
+if errorlevel 1 (
+    echo Installing PySide6-Essentials...
+    "!PYTHON_EXE!" -m pip install -r "%~dp0requirements.txt"
+    if errorlevel 1 goto :install_error
+) else (
+    echo PySide6-Essentials is already installed.
+)
+
 "!PYTHON_EXE!" -m pip show pyinstaller >nul 2>&1
 if errorlevel 1 (
     echo PyInstaller not found. Installing PyInstaller via pip...
@@ -66,15 +75,7 @@ echo [3/3] Compiling standalone NextBoot.exe...
 echo Please wait, this may take 30-60 seconds...
 echo.
 
-"!PYTHON_EXE!" -m PyInstaller ^
-    --noconfirm ^
-    --onefile ^
-    --windowed ^
-    --uac-admin ^
-    --name "NextBoot" ^
-    --add-data "%~dp0core;core" ^
-    --add-data "%~dp0ui;ui" ^
-    "%~dp0main.py"
+"!PYTHON_EXE!" -m PyInstaller --noconfirm "%~dp0NextBoot.spec"
 
 if errorlevel 1 goto :build_error
 

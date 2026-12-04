@@ -12,10 +12,18 @@ import shutil
 import hashlib
 import string
 import ctypes
-import winreg
-import subprocess
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple, Any, Optional
+from core.platform_info import (
+    IS_WINDOWS,
+    IS_LINUX,
+    run_system_command,
+    detect_linux_dmi_info,
+    read_sysfs_file,
+)
+
+if IS_WINDOWS:
+    import winreg
 
 @dataclass
 class VendorProfile:
@@ -65,7 +73,8 @@ class StorageTarget:
               "[FAT32]" if self.is_fat32 else \
               f"[{self.fs or 'Drive'}]"
         lbl = f" '{self.label}'" if self.label else ""
-        return f"{self.letter}: {lbl} ({tag}, {self.free_gb:.1f} GB free)"
+        prefix = f"{self.letter}:" if len(self.letter) == 1 else self.root
+        return f"{prefix}{lbl} ({tag}, {self.free_gb:.1f} GB free)"
 
 class UniversalBIOSUpdater:
     """Core engine for universal motherboard firmware analysis, staging, and reboot coordination."""
@@ -85,25 +94,29 @@ class UniversalBIOSUpdater:
         self.simulate = simulate
 
     def detect_hardware(self) -> Dict[str, str]:
-        """Queries SMBIOS and registry for motherboard manufacturer, product model, and current BIOS."""
+        """Queries SMBIOS / sysfs for motherboard manufacturer, product model, and current BIOS."""
+        if IS_LINUX:
+            return detect_linux_dmi_info()
+
         info = {
             "manufacturer": "Unknown",
             "product": "Unknown Motherboard",
             "bios_version": "Unknown",
             "bios_date": "Unknown"
         }
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as key:
-                try: info["manufacturer"] = winreg.QueryValueEx(key, "BaseBoardManufacturer")[0]
-                except Exception: pass
-                try: info["product"] = winreg.QueryValueEx(key, "BaseBoardProduct")[0]
-                except Exception: pass
-                try: info["bios_version"] = winreg.QueryValueEx(key, "BIOSVersion")[0]
-                except Exception: pass
-                try: info["bios_date"] = winreg.QueryValueEx(key, "BIOSReleaseDate")[0]
-                except Exception: pass
-        except Exception:
-            pass
+        if IS_WINDOWS:
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as key:
+                    try: info["manufacturer"] = winreg.QueryValueEx(key, "BaseBoardManufacturer")[0]
+                    except Exception: pass
+                    try: info["product"] = winreg.QueryValueEx(key, "BaseBoardProduct")[0]
+                    except Exception: pass
+                    try: info["bios_version"] = winreg.QueryValueEx(key, "BIOSVersion")[0]
+                    except Exception: pass
+                    try: info["bios_date"] = winreg.QueryValueEx(key, "BIOSReleaseDate")[0]
+                    except Exception: pass
+            except Exception:
+                pass
         return info
 
     def get_vendor_profile(self) -> VendorProfile:
@@ -279,9 +292,13 @@ class UniversalBIOSUpdater:
             )
 
     def get_storage_targets(self) -> List[StorageTarget]:
-        """Scans system for connected drives, prioritizing FAT32 USB flash drives."""
+        """Scans Windows drives or Linux mounted filesystems, prioritizing FAT32 USB drives."""
         targets: List[StorageTarget] = []
-        if os.name != "nt":
+
+        if IS_LINUX:
+            return self._get_linux_storage_targets()
+
+        if not IS_WINDOWS:
             return targets
 
         try:
@@ -329,6 +346,61 @@ class UniversalBIOSUpdater:
             pass
 
         # Sort: Removable FAT32 first, then Fixed FAT32, then Removable others, then Fixed
+        targets.sort(
+            key=lambda t: (
+                0 if (t.is_removable and t.is_fat32) else
+                1 if t.is_fat32 else
+                2 if t.is_removable else 3
+            )
+        )
+        return targets
+
+    def _get_linux_storage_targets(self) -> List[StorageTarget]:
+        """Detects mounted block storage partitions on Linux via /proc/mounts and sysfs."""
+        targets: List[StorageTarget] = []
+        try:
+            with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 3:
+                        continue
+                    dev, mp, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+                    if not dev.startswith("/dev/"):
+                        continue
+                    # Skip snap loop devices & system virtuals
+                    if "/loop" in dev or mp in ("/boot/efi", "/efi"):
+                        continue
+
+                    fs_upper = fstype.upper()
+                    is_fat = fs_upper in ("VFAT", "MSDOS", "FAT32", "FAT")
+
+                    # Check /sys/block/<base>/removable
+                    dev_name = os.path.basename(dev)
+                    base_dev = re.sub(r"p?\d+$", "", dev_name)
+                    rem_flag = read_sysfs_file(f"/sys/block/{base_dev}/removable", "0")
+                    is_removable = (rem_flag == "1") or mp.startswith(("/media/", "/run/media/", "/mnt/"))
+
+                    try:
+                        st = os.statvfs(mp)
+                        total_gb = (st.f_blocks * st.f_frsize) / (1024**3)
+                        free_gb = (st.f_bavail * st.f_frsize) / (1024**3)
+                    except Exception:
+                        total_gb, free_gb = 0.0, 0.0
+
+                    label = os.path.basename(mp) if mp != "/" else "root"
+                    targets.append(StorageTarget(
+                        letter=dev_name,
+                        root=mp,
+                        label=label,
+                        fs="FAT32" if is_fat else fstype,
+                        is_removable=is_removable,
+                        is_fat32=is_fat,
+                        free_gb=free_gb,
+                        total_gb=total_gb,
+                    ))
+        except Exception:
+            pass
+
         targets.sort(
             key=lambda t: (
                 0 if (t.is_removable and t.is_fat32) else
@@ -523,32 +595,19 @@ class UniversalBIOSUpdater:
         if self.simulate:
             return True, f"[SIMULATION] System would restart to UEFI firmware with {delay_seconds}s delay."
 
+        if IS_LINUX:
+            rc, out, err = run_system_command(["systemctl", "reboot", "--firmware-setup"])
+            if rc == 0:
+                return True, "System reboot initiated into UEFI Firmware interface."
+            return False, f"Failed to initiate firmware reboot: {(out + ' ' + err).strip()}"
+
         cmd = ["shutdown", "/r", "/fw", "/t", str(max(0, delay_seconds)), "/f"]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-            )
-            out = (proc.stdout + " " + proc.stderr).strip()
-            if proc.returncode == 0:
-                return True, "System reboot initiated. PC will restart directly into UEFI Firmware interface."
-            else:
-                # Fallback: attempt without /f or with 1s delay
-                cmd2 = ["shutdown", "/r", "/fw", "/t", "1"]
-                proc2 = subprocess.run(
-                    cmd2,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                )
-                if proc2.returncode == 0:
-                    return True, "System reboot initiated into UEFI firmware."
-                return False, f"Failed to initiate firmware reboot: {out}"
-        except Exception as e:
-            return False, str(e)
+        rc, out, err = run_system_command(cmd)
+        output = (out + " " + err).strip()
+        if rc == 0:
+            return True, "System reboot initiated. PC will restart directly into UEFI Firmware interface."
+
+        rc2, _, _ = run_system_command(["shutdown", "/r", "/fw", "/t", "1"])
+        if rc2 == 0:
+            return True, "System reboot initiated into UEFI firmware."
+        return False, f"Failed to initiate firmware reboot: {output}"

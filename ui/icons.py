@@ -1,181 +1,135 @@
 """
-Procedural vector icon renderer for NextBoot.
-Draws crisp, high-DPI resolution-independent OS badges and logos on Tkinter Canvas.
+High-DPI SVG vector icon renderer for NextBoot 2.0 (PySide6).
+Generates crisp brand badges and action glyphs across Windows and Linux displays.
 """
 
-import tkinter as tk
-import math
-from typing import Tuple
+from PySide6.QtCore import Qt, QByteArray
+from PySide6.QtGui import QPixmap, QPainter, QIcon
+from PySide6.QtSvg import QSvgRenderer
+
+
+BRAND_COLORS = {
+    "windows": "#0284c7",
+    "ubuntu": "#ea580c",
+    "fedora": "#2563eb",
+    "arch": "#0ea5e9",
+    "debian": "#be123c",
+    "mint": "#16a34a",
+    "pop_os": "#0d9488",
+    "manjaro": "#15803d",
+    "opensuse": "#65a30d",
+    "kali": "#1d4ed8",
+    "steamos": "#4338ca",
+    "macos": "#334155",
+    "grub": "#4f46e5",
+    "hardware": "#7c3aed",
+    "generic": "#475569",
+    "other": "#475569",
+}
+
+_GLYPHS = {
+    "windows": (
+        '<rect x="13" y="13" width="9" height="9" rx="1.5" fill="white"/>'
+        '<rect x="24" y="13" width="9" height="9" rx="1.5" fill="white"/>'
+        '<rect x="13" y="24" width="9" height="9" rx="1.5" fill="white"/>'
+        '<rect x="24" y="24" width="9" height="9" rx="1.5" fill="white"/>'
+    ),
+    "ubuntu": (
+        '<circle cx="23" cy="23" r="8" fill="none" stroke="white" stroke-width="2.6"/>'
+        '<circle cx="23" cy="23" r="2.3" fill="white"/>'
+        '<circle cx="31" cy="23" r="2.6" fill="white"/>'
+        '<circle cx="19" cy="16" r="2.6" fill="white"/>'
+        '<circle cx="19" cy="30" r="2.6" fill="white"/>'
+    ),
+    "arch": (
+        '<path d="M23 11 L33 34 L26 30.5 L23 34 L20 30.5 L13 34 Z" fill="white"/>'
+    ),
+    "fedora": (
+        '<circle cx="19.5" cy="24" r="5" fill="none" stroke="white" stroke-width="2.6"/>'
+        '<circle cx="26.5" cy="21" r="5" fill="none" stroke="white" stroke-width="2.6"/>'
+        '<path d="M22.5 14 V31" stroke="white" stroke-width="2.6" stroke-linecap="round"/>'
+    ),
+    "debian": (
+        '<path d="M26 32 C18 33 13 27 14 20 C15 14 21 12 26 14 C31 16 32 22 28 25 C25 27 21 26 21 22 C21 19 24 18 25 20" '
+        'fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/>'
+    ),
+    "mint": (
+        '<circle cx="23" cy="23" r="10" fill="none" stroke="white" stroke-width="2.4"/>'
+        '<path d="M18 28 V18 M18 23 H22 V28 M26 18 V28" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round"/>'
+    ),
+    "macos": (
+        '<circle cx="23" cy="23" r="9.5" fill="none" stroke="white" stroke-width="2.5"/>'
+        '<path d="M23 15 L23 31 M16 23 L30 23" stroke="white" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    "hardware": (
+        '<rect x="14" y="16" width="18" height="14" rx="2.5" fill="none" stroke="white" stroke-width="2.4"/>'
+        '<path d="M18 16 V12 M23 16 V12 M28 16 V12 M18 34 V30 M23 34 V30 M28 34 V30" stroke="white" stroke-width="2.2" stroke-linecap="round"/>'
+    ),
+    "grub": (
+        '<path d="M16 17 L22 23 L16 29 M24 29 H31" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+}
+
+_APP_LOGO_SVG = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#g)"/>
+  <path d="M26 10 L15 26 H24 L21 38 L33 21 H24 Z" fill="white"/>
+</svg>
+"""
+
 
 class IconRenderer:
-    """Renders vector icons for operating systems and UI actions on a Tkinter Canvas."""
-
-    @staticmethod
-    def draw_rounded_rect(canvas: tk.Canvas, x1, y1, x2, y2, radius=12, **kwargs):
-        """Draws a smooth rounded rectangle on canvas."""
-        points = [
-            x1 + radius, y1,
-            x1 + radius, y1,
-            x2 - radius, y1,
-            x2 - radius, y1,
-            x2, y1,
-            x2, y1 + radius,
-            x2, y1 + radius,
-            x2, y2 - radius,
-            x2, y2 - radius,
-            x2, y2,
-            x2 - radius, y2,
-            x2 - radius, y2,
-            x1 + radius, y2,
-            x1 + radius, y2,
-            x1, y2,
-            x1, y2 - radius,
-            x1, y2 - radius,
-            x1, y1 + radius,
-            x1, y1 + radius,
-            x1, y1
-        ]
-        return canvas.create_polygon(points, smooth=True, **kwargs)
-
-    @classmethod
-    def draw_os_icon(cls, canvas: tk.Canvas, cx: float, cy: float, size: float, os_family: str):
-        """Draws the brand vector icon for the specified OS family."""
-        half = size / 2
-        bg_radius = size * 0.22
-
-        # 1. Background rounded container
-        bg_color = cls.get_brand_color(os_family)
-        cls.draw_rounded_rect(
-            canvas,
-            cx - half, cy - half,
-            cx + half, cy + half,
-            radius=int(bg_radius),
-            fill=bg_color,
-            outline=""
-        )
-
-        inner_r = half * 0.65
-
-        # 2. Draw brand glyph
-        if os_family == "windows":
-            # 4 Windows tiles
-            gap = size * 0.04
-            tile_w = (inner_r * 2 - gap) / 2
-            tile_h = tile_w
-            x0 = cx - inner_r
-            y0 = cy - inner_r
-            color = "#ffffff"
-            # Top-left, top-right, bottom-left, bottom-right
-            canvas.create_rectangle(x0, y0, x0 + tile_w, y0 + tile_h, fill=color, outline="")
-            canvas.create_rectangle(x0 + tile_w + gap, y0, x0 + 2*tile_w + gap, y0 + tile_h, fill=color, outline="")
-            canvas.create_rectangle(x0, y0 + tile_h + gap, x0 + tile_w, y0 + 2*tile_h + gap, fill=color, outline="")
-            canvas.create_rectangle(x0 + tile_w + gap, y0 + tile_h + gap, x0 + 2*tile_w + gap, y0 + 2*tile_h + gap, fill=color, outline="")
-
-        elif os_family == "ubuntu":
-            # Ubuntu Circle of Friends
-            color = "#ffffff"
-            # Outer ring
-            ring_w = max(2, int(size * 0.07))
-            canvas.create_oval(cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r, outline=color, width=ring_w)
-            # Center circle
-            canvas.create_oval(cx - inner_r*0.25, cy - inner_r*0.25, cx + inner_r*0.25, cy + inner_r*0.25, fill=color, outline="")
-            # 3 outer nodes
-            for angle in [0, 120, 240]:
-                rad = math.radians(angle)
-                node_dist = inner_r * 0.95
-                nx = cx + node_dist * math.cos(rad)
-                ny = cy + node_dist * math.sin(rad)
-                nr = size * 0.08
-                canvas.create_oval(nx - nr, ny - nr, nx + nr, ny + nr, fill=bg_color, outline=bg_color)
-                canvas.create_oval(nx - nr*0.8, ny - nr*0.8, nx + nr*0.8, ny + nr*0.8, fill=color, outline="")
-
-        elif os_family == "arch":
-            # Arch triangular peak with inner swoosh
-            color = "#ffffff"
-            p1 = (cx, cy - inner_r * 1.1)
-            p2 = (cx - inner_r * 1.0, cy + inner_r * 0.9)
-            p3 = (cx + inner_r * 1.0, cy + inner_r * 0.9)
-            p_arch = (cx, cy + inner_r * 0.3)
-            canvas.create_polygon([p1[0], p1[1], p2[0], p2[1], p_arch[0], p_arch[1], p3[0], p3[1]], fill=color, outline="")
-
-        elif os_family == "fedora":
-            # Fedora infinity symbol stylized
-            color = "#ffffff"
-            w = max(3, int(size * 0.08))
-            canvas.create_oval(cx - inner_r, cy - inner_r*0.6, cx, cy + inner_r*0.6, outline=color, width=w)
-            canvas.create_oval(cx, cy - inner_r*0.6, cx + inner_r, cy + inner_r*0.6, outline=color, width=w)
-            canvas.create_line(cx - inner_r*0.2, cy - inner_r*0.9, cx - inner_r*0.2, cy + inner_r*0.9, fill=color, width=w)
-
-        elif os_family == "debian":
-            # Debian swirl approximation
-            color = "#ffffff"
-            w = max(2, int(size * 0.08))
-            canvas.create_arc(cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r, start=45, extent=280, outline=color, width=w, style="arc")
-            canvas.create_arc(cx - inner_r*0.6, cy - inner_r*0.6, cx + inner_r*0.6, cy + inner_r*0.6, start=180, extent=220, outline=color, width=w, style="arc")
-
-        elif os_family == "mint":
-            # Linux Mint stylized leaf / LM
-            color = "#ffffff"
-            w = max(3, int(size * 0.08))
-            canvas.create_oval(cx - inner_r*0.9, cy - inner_r*0.9, cx + inner_r*0.9, cy + inner_r*0.9, outline=color, width=w)
-            canvas.create_text(cx, cy, text="LM", fill=color, font=("Arial", int(size * 0.28), "bold"))
-
-        elif os_family == "pop_os":
-            # Pop! text
-            color = "#ffffff"
-            canvas.create_text(cx, cy, text="POP!", fill=color, font=("Arial", int(size * 0.24), "bold"))
-
-        elif os_family == "macos":
-            # Apple glyph outline
-            color = "#ffffff"
-            canvas.create_oval(cx - inner_r*0.75, cy - inner_r*0.5, cx + inner_r*0.75, cy + inner_r*0.8, fill=color, outline="")
-            # Stem
-            canvas.create_arc(cx - inner_r*0.2, cy - inner_r*1.0, cx + inner_r*0.4, cy - inner_r*0.4, start=45, extent=90, outline=color, width=3, style="arc")
-
-        elif os_family == "hardware":
-            # Motherboard chip / Network
-            color = "#ffffff"
-            w = max(2, int(size * 0.06))
-            # Chip body
-            r = inner_r * 0.65
-            canvas.create_rectangle(cx - r, cy - r, cx + r, cy + r, outline=color, width=w, fill=bg_color)
-            # Inner core
-            canvas.create_rectangle(cx - r*0.5, cy - r*0.5, cx + r*0.5, cy + r*0.5, fill=color, outline="")
-            # Pins
-            pin_len = size * 0.12
-            for offset in [-r*0.5, 0, r*0.5]:
-                canvas.create_line(cx + offset, cy - r, cx + offset, cy - r - pin_len, fill=color, width=w)
-                canvas.create_line(cx + offset, cy + r, cx + offset, cy + r + pin_len, fill=color, width=w)
-                canvas.create_line(cx - r, cy + offset, cx - r - pin_len, cy + offset, fill=color, width=w)
-                canvas.create_line(cx + r, cy + offset, cx + r + pin_len, cy + offset, fill=color, width=w)
-
-        else:
-            # Generic Linux / Tux / Gear
-            color = "#ffffff"
-            canvas.create_text(cx, cy, text="LINUX", fill=color, font=("Arial", int(size * 0.20), "bold"))
+    """Renders vector SVG icons into crisp QPixmap / QIcon assets."""
 
     @staticmethod
     def get_brand_color(os_family: str) -> str:
-        """Returns the primary branding hex color for each OS family."""
-        colors = {
-            "windows": "#0078D4",   # Microsoft Blue
-            "ubuntu": "#E95420",    # Canonical Ubuntu Orange
-            "fedora": "#294172",    # Fedora Blue
-            "arch": "#1793D1",      # Arch Cyan
-            "debian": "#D70A53",    # Debian Red
-            "mint": "#6CA32E",      # Linux Mint Green
-            "pop_os": "#48B9C7",    # Pop Teal
-            "manjaro": "#35BF5C",   # Manjaro Emerald
-            "opensuse": "#73BA25",  # Gecko Green
-            "kali": "#557CBF",      # Kali Blue
-            "zorin": "#0CC1E8",     # Zorin Cyan
-            "steamos": "#1A9FFF",   # Valve Steam Blue
-            "redhat": "#EE0000",    # Red Hat Red
-            "macos": "#7D8590",     # Apple Slate
-            "freebsd": "#AB2B28",   # FreeBSD Crimson
-            "android": "#3DDC84",   # Android Green
-            "grub": "#F59E0B",      # GRUB Amber
-            "hardware": "#8B5CF6",  # Hardware / Firmware Purple
-            "bootmgr": "#6366F1",   # Indigo
-        }
-        return colors.get(os_family.lower(), "#64748B")
+        return BRAND_COLORS.get(os_family, BRAND_COLORS["generic"])
+
+    @staticmethod
+    def _svg_to_pixmap(svg_str: str, size: int, dpr: float = 2.0) -> QPixmap:
+        px_size = int(size * dpr)
+        pixmap = QPixmap(px_size, px_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(dpr)
+        return pixmap
+
+    @classmethod
+    def get_os_pixmap(cls, os_family: str, size: int = 44) -> QPixmap:
+        bg = cls.get_brand_color(os_family)
+        glyph = _GLYPHS.get(os_family)
+        if not glyph:
+            if os_family in ("pop_os", "manjaro", "opensuse", "kali", "steamos", "redhat"):
+                glyph = _GLYPHS["grub"]
+            else:
+                glyph = (
+                    '<circle cx="23" cy="23" r="9" fill="none" stroke="white" stroke-width="2.5"/>'
+                    '<circle cx="23" cy="23" r="3" fill="white"/>'
+                )
+
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 46">'
+            f'<rect x="1" y="1" width="44" height="44" rx="11" fill="{bg}"/>'
+            '<rect x="1" y="1" width="44" height="44" rx="11" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>'
+            f'{glyph}'
+            '</svg>'
+        )
+        return cls._svg_to_pixmap(svg, size)
+
+    @classmethod
+    def get_app_icon(cls, size: int = 40) -> QIcon:
+        return QIcon(cls._svg_to_pixmap(_APP_LOGO_SVG, size))
+
+    @classmethod
+    def get_app_pixmap(cls, size: int = 32) -> QPixmap:
+        return cls._svg_to_pixmap(_APP_LOGO_SVG, size)

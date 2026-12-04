@@ -1,6 +1,6 @@
 """
-NextBoot — Multi-OS Boot Manager for Windows.
-Main entry point supporting GUI and CLI automation.
+NextBoot — Cross-Platform Multi-OS Boot Manager (Windows & Linux).
+Main entry point supporting PySide6 GUI and CLI automation.
 """
 
 import sys
@@ -22,11 +22,14 @@ from core.os_detector import OSDetector
 from core.boot_manager import BootManager
 from core.bios_manager import BIOSManager
 from core.universal_bios_updater import UniversalBIOSUpdater
+from core.platform_info import IS_WINDOWS
+
 
 def set_high_dpi_aware():
-    """Enables crisp High-DPI font rendering on modern Windows screens."""
+    """Enables crisp High-DPI rendering on Windows screens."""
+    if not IS_WINDOWS:
+        return
     try:
-        # PROCESS_PER_MONITOR_DPI_AWARE = 2, PROCESS_SYSTEM_DPI_AWARE = 1
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         try:
@@ -201,11 +204,11 @@ def run_cli(args):
         sys.exit(0)
 
 def main():
-    parser = argparse.ArgumentParser(description="NextBoot — Windows Multi-OS Boot Manager")
+    parser = argparse.ArgumentParser(description="NextBoot — Cross-Platform Multi-OS Boot Manager (Windows & Linux)")
     parser.add_argument("--list", action="store_true", help="List all detected OS boot entries and exit")
     parser.add_argument("--firmware-info", action="store_true", help="Display motherboard and firmware diagnostics")
     parser.add_argument("--boot", type=str, help="Name or distro of OS to boot into (e.g. 'Ubuntu', 'Windows')")
-    parser.add_argument("--boot-guid", type=str, help="Exact GUID identifier of OS to boot into")
+    parser.add_argument("--boot-guid", type=str, help="Exact GUID or BootXXXX identifier of OS to boot into")
     parser.add_argument("--delay", type=int, default=0, help="Seconds delay before rebooting (default: 0)")
     parser.add_argument("--no-reboot", action="store_true", help="Schedule one-time boot but do not restart immediately")
     parser.add_argument("--bios", action="store_true", help="Reboot directly into UEFI BIOS Setup")
@@ -213,9 +216,10 @@ def main():
     parser.add_argument("--bios-guide", action="store_true", help="Display vendor BIOS flashing instructions and Flashback target naming")
     parser.add_argument("--analyze-bios", type=str, help="Analyze and verify a BIOS firmware image binary file")
     parser.add_argument("--stage-bios", type=str, help="Stage a BIOS firmware image file to target drive")
-    parser.add_argument("--target-drive", type=str, help="Target drive letter/path for firmware staging (e.g. 'E:\\')")
-    parser.add_argument("--simulate", action="store_true", help="Run in simulation / test mode without modifying BCD")
-    parser.add_argument("--no-auto-elevate", action="store_true", help="Do not prompt for UAC elevation on launch")
+    parser.add_argument("--target-drive", type=str, help="Target drive/mount path for firmware staging (e.g. 'E:\\' or '/mnt/usb')")
+    parser.add_argument("--simulate", action="store_true", help="Run in simulation / test mode without modifying firmware")
+    parser.add_argument("--no-auto-elevate", action="store_true", help="Do not prompt for UAC/Polkit elevation on launch")
+    parser.add_argument("--elevated-child", action="store_true", help=argparse.SUPPRESS)
 
     args = parser.parse_args()
 
@@ -226,17 +230,21 @@ def main():
         return
 
     # Check for elevation in GUI mode
-    # If not admin and auto-elevation not suppressed, request elevation once
-    if not is_admin() and not args.no_auto_elevate and "--elevated-child" not in sys.argv:
-        # Prompt UAC runas
+    if not is_admin() and not args.no_auto_elevate and not args.elevated_child:
         if elevate_process(["--elevated-child"] + sys.argv[1:]):
             sys.exit(0)
 
-    # Start GUI
+    # Start PySide6 GUI
     set_high_dpi_aware()
+    from PySide6.QtWidgets import QApplication
     from ui.app_window import AppWindow
-    app = AppWindow(simulate_mode=args.simulate)
-    app.mainloop()
+
+    qt_app = QApplication(sys.argv)
+    qt_app.setApplicationName("NextBoot")
+    qt_app.setApplicationVersion("2.0.0")
+    window = AppWindow(simulate_mode=args.simulate)
+    window.show()
+    sys.exit(qt_app.exec())
 
 if __name__ == "__main__":
     main()
